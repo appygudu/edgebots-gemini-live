@@ -1,0 +1,23 @@
+{
+  "name": "edgebots-gemini-live",
+  "version": "1.0.0",
+  "description": "EdgeBots Voice: Gemini Live Hinglish voice agent for Indian solo sellers, with GST invoices, UPI payment requests and a spoken read-back safety gate.",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.bundle.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@google/genai": "^3.9.0",
+    "jspdf": "^4.2.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "private": true
+}

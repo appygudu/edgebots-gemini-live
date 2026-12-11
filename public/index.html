@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EdgeBots Voice · Gemini Live agent for Indian solo sellers</title>
+<meta name="description" content="Talk in Hinglish. EdgeBots Voice drafts GST invoices and UPI payment requests with Gemini Live, reads every amount back to you, and only acts after you say haan.">
+<meta name="theme-color" content="#070b17">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23ff7a1a'/><path d='M18 40c6-14 22-14 28 0' stroke='white' stroke-width='6' fill='none' stroke-linecap='round'/><circle cx='32' cy='24' r='6' fill='white'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">EB</span><div><b>EdgeBots Voice</b><small>Gemini Live · Hinglish · GST + UPI</small></div></div>
+  <div class="top-r">
+    <span class="chip" id="modelChip">Model: not connected</span>
+    <button class="ghost" id="settingsBtn" aria-label="Settings">⚙ Settings</button>
+  </div>
+</header>
+
+<section class="hero">
+  <h1>Bolo. EdgeBots <span>karega</span> — after you say <em>haan</em>.</h1>
+  <p>A real-time Gemini Live voice agent for India's solo sellers. Speak Hindi, English or both, interrupt any time, and get GST invoices and UPI payment requests — every rupee is read back aloud and nothing executes until you confirm by voice.</p>
+  <div class="pills"><span>⚡ Gemini Live bidirectional audio</span><span>🗣 Hinglish code-switching</span><span>✋ Barge-in</span><span>🧾 GST invoice PDF</span><span>📲 UPI QR + deep link</span><span>🔒 Spoken read-back gate</span></div>
+</section>
+
+<main class="grid">
+  <section class="card console">
+    <div class="console-head">
+      <h2>Live voice console</h2>
+      <span class="state" id="statePill" data-s="idle">Idle</span>
+    </div>
+    <div class="orb-wrap">
+      <canvas id="wave" aria-hidden="true"></canvas>
+      <div class="levels"><span>You <i id="micLvl"></i></span><span>EdgeBots <i id="botLvl"></i></span></div>
+    </div>
+    <div class="controls">
+      <button class="primary" id="startBtn">🎙 Start live voice</button>
+      <button class="secondary" id="nomicBtn" title="Connect the same Gemini Live session without a microphone">⌨ Start without mic</button>
+      <button class="danger hidden" id="stopBtn">■ End session</button>
+    </div>
+    <p class="hint" id="hint">Speak Hindi, English or both. Interrupt any time: just start talking and EdgeBots stops mid-sentence.</p>
+
+    <div class="transcript" id="transcript" aria-live="polite">
+      <div class="empty">Your live Hinglish transcript appears here.</div>
+    </div>
+    <form class="typed" id="typedForm" autocomplete="off">
+      <input id="typedInput" placeholder="No mic? Type here, it goes into the same live session…" disabled>
+      <button class="secondary" id="typedSend" disabled>Send</button>
+    </form>
+
+    <details class="scenarios" open>
+      <summary>Try demo scenario (say these out loud)</summary>
+      <ol id="scenarioList">
+        <li data-say="Namaste! Ramesh Kumar ke liye invoice bana do. Do silk sarees, pandrah sau rupaye each, GST paanch percent.">“Ramesh Kumar ke liye invoice bana do — 2 silk sarees, ₹1,500 each, 5% GST.”</li>
+        <li data-say="Ruko ruko, quantity teen kar do, do nahi.">While it reads back, <b>interrupt</b>: “Ruko ruko, quantity teen kar do.”</li>
+        <li data-say="Haan, theek hai, invoice issue kar do.">After the new read-back: “Haan, theek hai, issue kar do.”</li>
+        <li data-say="Ab Ramesh ko is invoice ka UPI payment request bhejo.">“Ab Ramesh ko is invoice ka UPI payment request bhejo.”</li>
+        <li data-say="Haan bhej do.">After the read-back: “Haan, bhej do.”</li>
+        <li data-say="Aaj kitna payment pending hai?">“Aaj kitna payment pending hai?”</li>
+      </ol>
+      <p class="tiny">No mic? Tap a line to send it as text into the live session. Gemini still answers by voice.</p>
+    </details>
+  </section>
+
+  <section class="stack">
+    <div class="card gate" id="gateCard" data-s="none">
+      <div class="gate-head"><span class="lock" id="gateLock">🔓</span><div><h3>Spoken read-back safety gate</h3><p id="gateStatus">No financial action pending.</p></div></div>
+      <ol class="gate-steps">
+        <li id="g1">Draft created <small>draft_* tool</small></li>
+        <li id="g2">Read back aloud <small>model finished speaking</small></li>
+        <li id="g3">You said “haan” <small>heard in your words</small></li>
+        <li id="g4">Executed <small>confirm_* tool</small></li>
+      </ol>
+      <p class="readback" id="gateReadback"></p>
+      <p class="heard" id="gateHeard"></p>
+    </div>
+
+    <div class="card" id="invoiceCard">
+      <div class="card-h"><h3>GST invoice</h3><span class="badge" id="invBadge">—</span></div>
+      <div id="invoiceBody" class="muted">Ask for an invoice by voice. The draft appears here before anything is issued.</div>
+    </div>
+
+    <div class="card" id="payCard">
+      <div class="card-h"><h3>UPI payment request</h3><span class="badge" id="payBadge">—</span></div>
+      <div id="payBody" class="muted">Payment requests appear here: UPI QR, deep link and a WhatsApp/SMS message.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>Tool execution log</h3><button class="ghost sm" id="clearLog">Clear</button></div>
+      <div id="toolLog" class="log"><div class="muted">Every Gemini function call with its JSON arguments and result.</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>Seller ledger</h3><span class="tiny">stored in this browser</span></div>
+      <div id="ledgerBody"></div>
+    </div>
+  </section>
+</main>
+
+<section class="honest">
+  <b>What is real in this prototype:</b> live two-way audio with Gemini Live over WebSocket, server-side voice activity detection with barge-in, Gemini function calling, GST maths in code, a real PDF invoice, a real UPI deep link and QR for the UPI ID in Settings, and a code-enforced spoken confirmation gate.
+  <b>What it does not do:</b> it does not file anything on the GST portal, does not move money itself (the customer pays through their own UPI app), and does not auto-send WhatsApp messages (you tap to share). Seller details are sample data until you change them in Settings.
+</section>
+<footer class="foot">EdgeBots by EdgeBefore · Build with Google Gemini hackathon prototype · <a href="https://github.com/appygudu/edgebots-gemini-live" target="_blank" rel="noopener">Source on GitHub</a></footer>
+
+<dialog id="settings">
+  <form method="dialog" class="settings">
+    <h3>Seller settings</h3>
+    <label>Business name<input id="sName"></label>
+    <label>GSTIN<input id="sGstin" placeholder="Leave blank if unregistered"></label>
+    <label>State<input id="sState"></label>
+    <label>Address<input id="sAddr"></label>
+    <label>UPI ID (payments go here)<input id="sUpi"></label>
+    <hr>
+    <label>Bring your own Gemini API key (optional)<input id="sKey" type="password" placeholder="Only kept in this tab (sessionStorage)"></label>
+    <p class="tiny">Normally the server issues a short-lived, single-use Gemini Live token, so no key is ever in this page.</p>
+    <div class="row"><button value="cancel" class="ghost">Cancel</button><button value="save" class="primary">Save</button></div>
+  </form>
+</dialog>
+<script type="module" src="/app.bundle.js"></script>
+</body>
+</html>
