@@ -67,13 +67,33 @@ EdgeBots Live is a real-time voice agent built on the **Gemini Live API**. A sol
 - **Sample data:** the seller "Meera Handlooms (sample seller)" and its GSTIN are placeholders. You can edit them in Settings.
 - **Not done:** no GST portal filing or e-invoice IRN, and **no money moves**. The QR and the link ask the customer to pay the seller's UPI ID. WhatsApp is a tap-to-share link. Razorpay is not wired in because no sandbox keys were configured, so we do not claim it.
 
+## Free trial (5 uses, no key needed)
+
+Visitors can tap **✨ Try Free (5 uses left)** and use EdgeBots straight away:
+
+- **Voice in:** the browser's Web Speech API (`en-IN` or `hi-IN`), with barge-in: start talking and EdgeBots' voice stops at once. **Text in:** the typed box and the demo lines work in every browser.
+- **Voice out:** the browser's `speechSynthesis`.
+- **Brain:** `/api/trial-chat`, a server route that calls a hosted chat model with the **same six tools**. The tools still run in the browser and the **same code-enforced gate** applies: draft → read-back spoken aloud (the reply must contain the exact total, or the app speaks the code-built read-back itself) → your explicit "haan" → only then the PDF invoice, UPI QR, WhatsApp share and ledger entry.
+- **Counting:** each thing you say costs 1 try; tool round-trips inside that turn are free. The page shows the count from `localStorage`, and the server enforces it with a signed (HMAC) HttpOnly cookie plus a per-network backstop. A failed call is not counted.
+- **On the 6th try** the server returns **HTTP 402** and the app opens a prompt to add your own **Gemini API key** (link to [Google AI Studio](https://aistudio.google.com/apikey) and a button that opens Settings). With a key, the full Gemini Live mode runs exactly as before.
+
+Server env vars for the trial (all read from `process.env`; nothing provider-specific is in this repo):
+
+| Variable | Purpose |
+|---|---|
+| `FREE_TRIAL_API_KEY` | API key for the hosted model (secret) |
+| `FREE_TRIAL_BASE_URL` | OpenAI-compatible base URL (the route calls `<base>/chat/completions`) |
+| `FREE_TRIAL_MODEL` | Model id; comma-separate for fallbacks |
+| `FREE_TRIAL_PARAMS` | Optional JSON merged into each request |
+| `FREE_TRIAL_COOKIE_SECRET` | Optional HMAC secret for the trial cookie (derived from the key if unset) |
+
 ## Run it
 
 ```bash
 npm install
 npm run build        # bundles src/ → public/app.bundle.js
-npm test             # GST maths, amount-in-words, classifier, gate sequence, UPI link
-npx vercel dev       # serves public/ + api/token.js
+npm test             # GST maths, amount-in-words, classifier, gate sequence, UPI link, 5-use trial + 6th-use gate
+npx vercel dev       # serves public/ + api/token.js + api/trial-chat.js
 ```
 
 - **Server key:** set `GEMINI_API_KEY` in Vercel → Project → Settings → Environment Variables. Optional: set `LIVE_MODELS` (comma-separated).

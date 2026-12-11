@@ -36,6 +36,13 @@
       <canvas id="wave" aria-hidden="true"></canvas>
       <div class="levels"><span>You <i id="micLvl"></i></span><span>EdgeBots <i id="botLvl"></i></span></div>
     </div>
+    <div class="trial-cta">
+      <button class="trial" id="trialBtn" title="Try EdgeBots now with no API key">✨ Try Free (5 uses left)</button>
+      <label class="tiny trial-lang">Speak in
+        <select id="trialLang" aria-label="Speech language"><option value="en-IN">English / Hinglish</option><option value="hi-IN">हिन्दी (Hindi)</option></select>
+      </label>
+      <p class="tiny">No key needed: 5 free voice or typed turns with the same tools and the same spoken “haan” safety gate. After that, add your own Gemini API key for full Gemini Live.</p>
+    </div>
     <div class="controls">
       <button class="primary" id="startBtn">🎙 Start live voice</button>
       <button class="secondary" id="nomicBtn" title="Connect the same Gemini Live session without a microphone">⌨ Start without mic</button>
@@ -102,6 +109,7 @@
 
 <section class="honest">
   <b>What is real in this prototype:</b> live two-way audio with Gemini Live over WebSocket, server-side voice activity detection with barge-in, Gemini function calling, GST maths in code, a real PDF invoice, a real UPI deep link and QR for the UPI ID in Settings, and a code-enforced spoken confirmation gate.
+  <b>Free trial:</b> 5 free turns with no key, using your browser's speech recognition and voice, a hosted model, and the same six tools and code-enforced spoken confirmation gate; full Gemini Live needs a Gemini API key.
   <b>What it does not do:</b> it does not file anything on the GST portal, does not move money itself (the customer pays through their own UPI app), and does not auto-send WhatsApp messages (you tap to share). Seller details are sample data until you change them in Settings.
 </section>
 <footer class="foot">EdgeBots by EdgeBefore · Build with Google Gemini hackathon prototype · <a href="https://github.com/appygudu/edgebots-gemini-live" target="_blank" rel="noopener">Source on GitHub</a></footer>
@@ -115,9 +123,26 @@
     <label>Address<input id="sAddr"></label>
     <label>UPI ID (payments go here)<input id="sUpi"></label>
     <hr>
-    <label>Bring your own Gemini API key (optional)<input id="sKey" type="password" placeholder="Only kept in this tab (sessionStorage)"></label>
-    <p class="tiny">Normally the server issues a short-lived, single-use Gemini Live token, so no key is ever in this page.</p>
+    <label>Your Gemini API key (unlocks full Gemini Live voice)<input id="sKey" type="password" placeholder="Only kept in this tab (sessionStorage)"></label>
+    <p class="tiny">Get a free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → API keys</a>. When the server has its own key, it issues a short-lived, single-use Gemini Live token instead, so no key is ever in this page.</p>
     <div class="row"><button value="cancel" class="ghost">Cancel</button><button value="save" class="primary">Save</button></div>
+  </form>
+</dialog>
+<dialog id="keyGate" class="keygate">
+  <form method="dialog" class="settings">
+    <h3 id="keyGateTitle">You have used your 5 free tries</h3>
+    <p id="keyGateText">To keep going, add your own Gemini API key in Settings.</p>
+    <ol class="tiny steps">
+      <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener"><b>Google AI Studio → Get API key</b></a> and create a free key.</li>
+      <li>Tap <b>Add Gemini key in Settings</b> below and paste it.</li>
+      <li>Tap <b>🎙 Start live voice</b> for real-time Gemini Live with barge-in.</li>
+    </ol>
+    <div class="row">
+      <button value="cancel" class="ghost">Later</button>
+      <a class="secondary btnlink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a Gemini key ↗</a>
+      <button type="button" class="ghost hidden" id="keyGateTrial">✨ Try Free</button>
+      <button type="button" class="primary" id="keyGateSettings">Add Gemini key in Settings</button>
+    </div>
   </form>
 </dialog>
 <script type="module" src="/app.bundle.js"></script>

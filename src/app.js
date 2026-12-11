@@ -1,6 +1,8 @@
 import { GoogleGenAI, Modality } from '@google/genai';
 import { SafetyGate, SAMPLE_SELLER, inr } from './core.js';
 import { MicCapture, Player } from './audio.js';
+import { buildSystemInstruction } from './prompt.js';
+import { makeTrialCounter } from './trial-client.js';
 import { DECLARATIONS, ledger, invoiceReadback, paymentReadback, buildInvoiceDraft, buildPaymentDraft, finalisePayment, invoicePdf } from './tools.js';
 
 const $ = id => document.getElementById(id);
@@ -11,21 +13,7 @@ let session = null, mic = null, player = null, connected = false, micOn = false;
 let state = 'idle', interruptedTimer = null;
 let userBubble = null, userBuf = '', botBubble = null, segText = '';
 
-function systemInstruction() {
-  return `You are "EdgeBots", a warm, quick voice chief-of-staff for an Indian solo seller.
-LANGUAGE: Speak natural Hinglish. Mirror the user: if they mix Hindi and English, you mix too; if they switch to pure Hindi or pure English mid-conversation, switch with them immediately. Keep replies short (1-2 sentences) unless reading back. Say amounts clearly, e.g. "3,150 rupaye".
-SELLER: ${seller.name}, state ${seller.state}, GSTIN ${seller.gstin || 'unregistered'}, UPI ${seller.upi}.
-TOOLS: You can draft GST invoices and UPI payment requests, issue them, and read the ledger.
-HARD SAFETY RULES FOR MONEY (never break these):
-1. Any invoice or payment request is TWO steps. First call draft_gst_invoice or draft_payment_request.
-2. The draft tool returns read_back_script. Speak it clearly, with every amount, customer name and GST, then STOP and wait for the user.
-3. Only when the user then clearly says yes (haan, ji haan, confirm, kar do, bhej do, theek hai) call confirm_and_issue_invoice or confirm_and_send_payment_request with the draft_id and their exact words.
-4. If the user interrupts or changes anything (quantity, price, name, GST), call the draft tool again with the corrected values and read back again. Never confirm a stale draft.
-5. If the user says no or cancel, call cancel_pending_draft.
-6. If a confirm tool returns REJECTED, NOTHING happened: tell the user it is not done yet and do what the reason says (usually: read back again and ask haan ya nahi). Never claim something was issued or sent unless the tool returned ISSUED or REQUEST_READY.\n8. For a payment on an invoice, use the real invoice number returned by confirm_and_issue_invoice (format EB/2026-27/0001), never a DRAFT id.
-7. Never invent customers, amounts or GST rates. If quantity or price is missing, ask.
-After issuing, tell the user the invoice number and that the PDF is on screen. After a payment request, say the QR and WhatsApp message are ready to share. You never move money yourself; the customer pays via UPI.`;
-}
+const systemInstruction = () => buildSystemInstruction(seller);
 
 // ---------------- UI helpers ----------------
 const LABELS = { idle: 'Idle', connecting: 'Connecting…', listening: 'Listening', speaking: 'Speaking', interrupted: 'Interrupted', confirming: 'Awaiting spoken confirmation', thinking: 'Running tool…' };
@@ -45,6 +33,7 @@ function bubble(kind, label) {
   const d = document.createElement('div'); d.className = 'msg ' + kind; d.innerHTML = `<small>${esc(label)}</small><span></span>`; t.appendChild(d); tscroll(); return d;
 }
 function sys(text, alert) { const d = bubble('sys' + (alert ? ' alert' : ''), ''); d.querySelector('small').remove(); d.querySelector('span').textContent = text; }
+function log(title, text) { sys(title + ' · ' + text); }
 
 function logEv(name, args, result, status) {
   const box = $('toolLog'); box.querySelector('.muted')?.remove();
@@ -60,10 +49,10 @@ function logEv(name, args, result, status) {
 gate.on(g => {
   const card = $('gateCard'); const steps = ['g1', 'g2', 'g3', 'g4'].map($);
   steps.forEach(s => (s.className = ''));
-  if (!g) { $('g2').querySelector('small').textContent = 'model finished speaking'; card.dataset.s = 'none'; $('gateLock').textContent = '🔓'; $('gateStatus').textContent = 'No financial action pending.'; $('gateReadback').textContent = ''; $('gateHeard').textContent = ''; if (connected) setState(baseState()); return; }
+  if (!g) { $('g2').querySelector('small').textContent = 'model finished speaking'; card.dataset.s = 'none'; $('gateLock').textContent = '🔓'; $('gateStatus').textContent = 'No financial action pending.'; $('gateReadback').textContent = ''; $('gateHeard').textContent = ''; if (connected && !trialBusy) setState(baseState()); return; }
   card.dataset.s = g.status; steps[0].className = 'on';
   const amt = inr(g.kind === 'invoice' ? g.data.total : g.data.amount);
-  steps[1].querySelector('small').textContent = g.readbackDone ? `${amt} heard in Gemini's voice` : `must speak ${amt}`;
+  steps[1].querySelector('small').textContent = g.readbackDone ? (trial ? `${amt} read aloud by EdgeBots` : `${amt} heard in Gemini's voice`) : `must speak ${amt}`;
   const kind = g.kind === 'invoice' ? 'GST invoice' : 'UPI payment request';
   if (g.status === 'AWAITING_READBACK') { $('gateLock').textContent = '🔒'; steps[1].className = 'wait'; $('gateStatus').textContent = `Locked · ${kind} ${g.id} is being read back to you.`; }
   if (g.status === 'AWAITING_SPOKEN_CONFIRMATION') { $('gateLock').textContent = '🔒'; steps[1].className = 'on'; steps[2].className = 'wait'; $('gateStatus').textContent = `Locked · Awaiting spoken confirmation for ${g.id}. Say “haan” to proceed or “nahi” to change.`; setState('confirming'); }
@@ -159,6 +148,7 @@ async function runTool(name, args) {
 
 // ---------------- Read-back verification ----------------
 // The gate only opens step 2 when the model's own spoken words (output transcription) contained the exact total.
+function amountSpokenIn(text) { return amountSpoken(text); }
 function amountSpoken(text) {
   const g = gate.snapshot(); if (!g) return false;
   const total = g.kind === 'invoice' ? g.data.total : g.data.amount;
@@ -184,9 +174,9 @@ function finalizeUser() {
   userBuf = ''; userBubble = null;
 }
 function onUserText(t) { if (!userBubble) userBubble = bubble('user', 'You · voice'); userBuf += t; userBubble.querySelector('span').textContent = userBuf; tscroll(); }
-function onBotText(t) {
+function onBotText(t, label = 'EdgeBots · Gemini Live') {
   finalizeUser();
-  if (!botBubble) { botBubble = bubble('bot', 'EdgeBots · Gemini Live'); lastBotSaid = ''; }
+  if (!botBubble) { botBubble = bubble('bot', label); lastBotSaid = ''; }
   lastBotSaid += t;
   botBubble.querySelector('span').textContent += t; segText += t; tscroll();
 }
@@ -213,14 +203,19 @@ async function connect(withMic) {
       break;
     } catch (e) { lastErr = e; session = null; if (/Too many|not configured/.test(e.message)) break; }
   }
-  if (!session) { player.close(); player = null; setState('idle'); $('startBtn').disabled = $('nomicBtn').disabled = false; toast('Could not start Gemini Live: ' + (lastErr?.message || 'unknown error')); return; }
+  if (!session) {
+    player.close(); player = null; setState('idle'); $('startBtn').disabled = $('nomicBtn').disabled = false;
+    if (/not configured/.test(lastErr?.message || '')) showKeyGate();
+    else toast('Could not start Gemini Live: ' + (lastErr?.message || 'unknown error'));
+    return;
+  }
   connected = true;
   if (withMic) {
     try { mic = new MicCapture(b64 => session && connected && session.sendRealtimeInput({ audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } })); await mic.start(); micOn = true; }
     catch (e) { micOn = false; mic = null; toast('Microphone unavailable, switched to typed mode. Gemini still speaks back.'); }
   }
   $('typedInput').disabled = $('typedSend').disabled = false;
-  $('startBtn').classList.add('hidden'); $('nomicBtn').classList.add('hidden'); $('stopBtn').classList.remove('hidden');
+  $('startBtn').classList.add('hidden'); $('nomicBtn').classList.add('hidden'); $('trialBtn').classList.add('hidden'); $('stopBtn').classList.remove('hidden');
   $('hint').textContent = micOn ? 'Live. Speak naturally in Hindi, English or both. Talk over EdgeBots any time to interrupt.' : 'Live (no mic). Type or tap a scenario; EdgeBots replies by voice.';
   sys(micOn ? 'Live session started · mic on · barge-in enabled' : 'Live session started · typed mode');
   setState('listening');
@@ -285,6 +280,8 @@ async function handle(m) {
 
 function teardown(msg) {
   if (!connected && !session) return;
+  if (trial) stopTrial();
+  $('trialBtn').classList.remove('hidden');
   connected = false; micOn = false; mic?.stop(); mic = null; const s = session; session = null; try { s?.close(); } catch {} player?.close(); player = null;
   $('startBtn').classList.remove('hidden'); $('nomicBtn').classList.remove('hidden'); $('stopBtn').classList.add('hidden');
   $('startBtn').disabled = $('nomicBtn').disabled = false; $('typedInput').disabled = $('typedSend').disabled = true;
@@ -292,6 +289,7 @@ function teardown(msg) {
 }
 
 function sendTyped(text) {
+  if (trial) return trialSend(text, 'typed');
   if (!session || !connected || !text.trim()) return;
   finalizeUser();
   if (player?.playing) { maybeMarkReadback(false); segText = ''; player.interrupt(); if (botBubble) botBubble.classList.add('cut'); flashInterrupted(); sys('✋ Barge-in (typed) · EdgeBots stopped speaking', true); }
@@ -301,6 +299,137 @@ function sendTyped(text) {
   session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true });
 }
 
+// ---------------- Free trial (5 uses): browser speech in/out + hosted model + the same tools and gate ----------------
+const trialCounter = makeTrialCounter(localStorage);
+let trial = false, trialBusy = false, trialMsgs = [], rec = null, recWanted = false, ttsActive = false, ttsCut = false, ttsEndedAt = 0;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function renderTrialBtn() {
+  const n = trialCounter.left(); $('trialBtn').textContent = trialCounter.label(); $('trialBtn').classList.toggle('used', n === 0);
+  if (trial) $('modelChip').textContent = `Free trial · ${n} left`;
+}
+function showKeyGate(reason) {
+  const n = trialCounter.left();
+  $('keyGateTitle').textContent = n > 0 ? 'Add a Gemini API key for live voice' : 'You have used your 5 free tries';
+  $('keyGateText').textContent = reason || (n > 0 ? `Full Gemini Live voice needs a Gemini API key. You can also keep going on the free trial (${n} left).` : 'Thanks for trying EdgeBots! To keep going, add your own Gemini API key in Settings. It is free to create in Google AI Studio and unlocks full real-time Gemini Live voice with barge-in.');
+  $('keyGateTrial').classList.toggle('hidden', n === 0 || trial); $('keyGateTrial').textContent = trialCounter.label();
+  if (!$('keyGate').open) $('keyGate').showModal();
+}
+function trimHistory() {
+  if (trialMsgs.length <= 24) return;
+  let i = trialMsgs.length - 24; while (i < trialMsgs.length && trialMsgs[i].role !== 'user') i++;
+  trialMsgs = trialMsgs.slice(i);
+}
+const ttsText = t => String(t).replace(/₹\s?/g, '').replace(/[*#_`]/g, '');
+function pickVoice(text) {
+  const vs = speechSynthesis.getVoices(); const hi = /[\u0900-\u097F]/.test(text);
+  return vs.find(v => v.lang === (hi ? 'hi-IN' : 'en-IN')) || vs.find(v => v.lang === 'hi-IN') || vs.find(v => /^en/.test(v.lang)) || null;
+}
+function speak(text) {
+  return new Promise(resolve => {
+    if (!('speechSynthesis' in window)) return resolve('silent');
+    speechSynthesis.cancel(); ttsCut = false;
+    const parts = ttsText(text).match(/[^.?!।]+[.?!।]*/g) || [ttsText(text)];
+    let left = parts.length; ttsActive = true; setState('speaking');
+    const finish = r => { if (!ttsActive) return; clearTimeout(guard); ttsActive = false; ttsEndedAt = Date.now(); resolve(r); };
+    // Some browsers never fire onend (no voices installed); don't leave the gate stuck.
+    const guard = setTimeout(() => finish('done'), 6000 + ttsText(text).length * 110);
+    for (const p of parts) {
+      const u = new SpeechSynthesisUtterance(p.trim()); const v = pickVoice(p); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-IN';
+      u.rate = 1.03;
+      u.onend = () => { if (ttsCut) return finish('cut'); if (--left <= 0) finish('done'); };
+      u.onerror = () => finish(ttsCut ? 'cut' : 'done');
+      speechSynthesis.speak(u);
+    }
+  });
+}
+function bargeIn(via) {
+  if (!ttsActive) return;
+  ttsCut = true; speechSynthesis.cancel(); ttsActive = false; ttsEndedAt = Date.now();
+  maybeMarkReadback(false); segText = '';
+  if (botBubble) botBubble.classList.add('cut'); botBubble = null;
+  flashInterrupted(); sys(via === 'typed' ? '✋ Barge-in (typed) · EdgeBots stopped speaking' : '✋ Barge-in detected · EdgeBots stopped speaking mid-sentence', true);
+}
+const trialEcho = t => { const n = norm(t), b = norm(lastBotSaid); return n.length > 0 && (ttsActive || Date.now() - ttsEndedAt < 1500) && b.includes(n); };
+function startRecognition() {
+  if (!SR) return false;
+  rec = new SR(); rec.lang = $('trialLang').value || 'en-IN'; rec.continuous = true; rec.interimResults = true;
+  rec.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript.trim(); if (!t) continue;
+      if (!e.results[i].isFinal) { if (ttsActive && t.length >= 3 && !trialEcho(t)) bargeIn('voice'); continue; }
+      if (trialEcho(t)) { log('Echo guard', 'Ignored "' + t + '" (EdgeBots hearing its own voice)'); continue; }
+      trialSend(t, 'voice');
+    }
+  };
+  rec.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { recWanted = false; micOn = false; toast('Microphone blocked, switched to typed mode. Type or tap a scenario.'); $('hint').textContent = 'Free trial (typed). Type or tap a scenario; EdgeBots replies by voice.'; } };
+  rec.onend = () => { if (recWanted && trial) { try { rec.start(); } catch {} } };
+  try { rec.start(); recWanted = true; return true; } catch { return false; }
+}
+function startTrial(withMic = true) {
+  if (connected) return;
+  if (!trialCounter.canUse()) return showKeyGate();
+  trial = true; connected = true; trialMsgs = []; micOn = withMic && startRecognition();
+  $('typedInput').disabled = $('typedSend').disabled = false;
+  ['startBtn', 'nomicBtn', 'trialBtn'].forEach(id => $(id).classList.add('hidden')); $('stopBtn').classList.remove('hidden');
+  renderTrialBtn();
+  $('hint').textContent = micOn ? 'Free trial live. Speak Hindi, English or both; talk over EdgeBots any time to interrupt. Each thing you say uses 1 free try.' : 'Free trial (typed). Type or tap a scenario; EdgeBots replies by voice. Each message uses 1 free try.';
+  sys(`Free trial started · ${trialCounter.left()} free tries left · ${micOn ? 'mic on · barge-in enabled' : 'typed mode'}`);
+  setState('listening');
+}
+function stopTrial() {
+  recWanted = false; try { rec?.stop(); } catch {} rec = null; if ('speechSynthesis' in window) speechSynthesis.cancel(); ttsActive = false; trial = false; trialBusy = false;
+}
+async function trialPost() {
+  const r = await fetch('/api/trial-chat', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: trialMsgs, seller: { name: seller.name, state: seller.state, gstin: seller.gstin, upi: seller.upi } }) });
+  const j = await r.json().catch(() => ({})); return { r, j };
+}
+// Turns are queued, so nothing the user says is dropped; speaking over EdgeBots cuts its voice at once.
+let trialChain = Promise.resolve();
+function trialSend(text, via) {
+  text = String(text || '').trim(); if (!trial || !text) return;
+  if (ttsActive) bargeIn(via);
+  trialChain = trialChain.then(() => trialTurn(text, via)).catch(e => sys('Free trial error: ' + (e.message || e), true));
+  return trialChain;
+}
+async function trialTurn(text, via) {
+  if (!trial) return;
+  if (ttsActive) bargeIn(via);
+  if (!trialCounter.canUse()) { renderTrialBtn(); return showKeyGate(); } // 6th attempt: stop before any network call
+  botBubble = null;
+  const b = bubble('user', via === 'typed' ? 'You · typed' : 'You · voice'); b.querySelector('span').textContent = text;
+  gate.hearUser(text, via);
+  trialMsgs.push({ role: 'user', content: text }); trimHistory();
+  trialBusy = true; setState('thinking', 'Thinking…');
+  let draftScript = '', reply = '';
+  try {
+    for (let step = 0; step < 5; step++) {
+      const { r, j } = await trialPost();
+      if (Number.isFinite(j.remaining)) trialCounter.sync(j.remaining); renderTrialBtn();
+      if (r.status === 402) { trialCounter.exhaust(); renderTrialBtn(); if (step === 0) { trialMsgs.pop(); b.classList.add('cut'); } showKeyGate(); return; }
+      if (!r.ok) { if (step === 0) trialMsgs.pop(); sys(j.error || 'The free trial could not answer. Please try again.', true); return; }
+      const m = j.message || { role: 'assistant', content: '' }; trialMsgs.push(m);
+      if (!m.tool_calls?.length) { reply = m.content || ''; break; }
+      for (const tc of m.tool_calls) {
+        let args = {}; try { args = JSON.parse(tc.function.arguments || '{}'); } catch {}
+        const [st, result] = await runTool(tc.function.name, args);
+        if (result.read_back_script) draftScript = result.read_back_script;
+        logEv(tc.function.name, args, result, st);
+        trialMsgs.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result) });
+      }
+    }
+  } catch (e) { sys('Network problem: ' + (e.message || e), true); return; }
+  finally { trialBusy = false; if (!ttsActive) setState(baseState()); }
+  // Code-enforced read-back: if a draft was made, the spoken reply must contain its exact amount.
+  if (draftScript && !amountSpokenIn(reply)) reply = draftScript;
+  if (!reply) reply = 'Ji, bataiye aur kya karna hai?';
+  segText = ''; onBotText(reply, 'EdgeBots · Free trial');
+  const how = await speak(reply);
+  if (how === 'cut') return;
+  botBubble = null; maybeMarkReadback(true); segText = ''; setState(baseState());
+  if (trialCounter.left() === 0) sys('That was your last free try. Add your own Gemini API key in Settings to keep going.', true);
+}
+
 // ---------------- Waveform ----------------
 const cv = $('wave'), cx = cv.getContext('2d'); let ph = 0, micS = 0, botS = 0;
 const COLORS = { listening: [34, 197, 139], speaking: [255, 122, 26], interrupted: [255, 77, 109], confirming: [255, 181, 71], thinking: [79, 140, 255], connecting: [79, 140, 255], idle: [148, 160, 189] };
@@ -308,7 +437,7 @@ function draw() {
   const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, w, h);
-  micS += ((mic ? Math.min(1, mic.level() * 6) : 0) - micS) * 0.25; botS += ((player ? Math.min(1, player.level() * 5) : 0) - botS) * 0.25;
+  micS += ((mic ? Math.min(1, mic.level() * 6) : 0) - micS) * 0.25; botS += ((player ? Math.min(1, player.level() * 5) : ttsActive ? 0.35 + 0.25 * Math.sin(ph * 9) : 0) - botS) * 0.25;
   $('micLvl').style.setProperty('--v', (micS * 100).toFixed(0) + '%'); $('botLvl').style.setProperty('--v', (botS * 100).toFixed(0) + '%');
   ph += 0.035;
   const col = COLORS[state] || COLORS.idle;
@@ -331,6 +460,10 @@ requestAnimationFrame(draw);
 $('startBtn').onclick = () => connect(true);
 $('nomicBtn').onclick = () => connect(false);
 $('stopBtn').onclick = () => teardown('Session ended by you');
+$('trialBtn').onclick = () => startTrial(true);
+$('keyGateTrial').onclick = () => { $('keyGate').close(); startTrial(true); };
+$('keyGateSettings').onclick = () => { $('keyGate').close(); $('settingsBtn').click(); setTimeout(() => $('sKey').focus(), 50); };
+$('trialLang').onchange = () => { if (rec) { try { rec.lang = $('trialLang').value; rec.stop(); } catch {} } };
 $('typedForm').onsubmit = e => { e.preventDefault(); sendTyped($('typedInput').value); $('typedInput').value = ''; };
 $('scenarioList').onclick = e => { const li = e.target.closest('li'); if (!li) return; if (connected) sendTyped(li.dataset.say); else toast('Start a live session first, then say this line (or tap it in no-mic mode).'); };
 $('clearLog').onclick = () => { $('toolLog').innerHTML = '<div class="muted">Log cleared.</div>'; };
@@ -340,7 +473,8 @@ $('settings').addEventListener('close', () => {
   seller = { ...seller, name: $('sName').value.trim() || SAMPLE_SELLER.name, gstin: $('sGstin').value.trim(), state: $('sState').value.trim() || 'Maharashtra', address: $('sAddr').value.trim(), upi: $('sUpi').value.trim() || SAMPLE_SELLER.upi };
   localStorage.setItem('edgebots.seller', JSON.stringify(seller));
   const k = $('sKey').value.trim(); k ? sessionStorage.setItem('edgebots.byok', k) : sessionStorage.removeItem('edgebots.byok');
-  toast(connected ? 'Saved. Restart the session to apply seller changes.' : 'Settings saved.');
+  toast(connected ? 'Saved. Restart the session to apply seller changes.' : k ? 'Saved. Tap “Start live voice” for full Gemini Live with your key.' : 'Settings saved.');
 });
 renderLedger();
-window.__edgebots = { gate, ledger, state: () => state };
+renderTrialBtn();
+window.__edgebots = { gate, ledger, state: () => state, trialLeft: () => trialCounter.left(), trialIdle: () => !trialBusy && !ttsActive };
