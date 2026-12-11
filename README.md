@@ -4,7 +4,7 @@
 
 EdgeBots Live is a real-time voice agent built on the **Gemini Live API**. A solo seller speaks in Hindi, English or Hinglish. EdgeBots drafts a GST invoice and reads it back out loud. Only after the seller says "haan" does it issue a real PDF invoice and a UPI payment request (QR code, `upi://` link and a WhatsApp/SMS message).
 
-- **Live prototype:** https://edgebots-gemini-live.vercel.app
+- **Live prototype:** https://www.edgebefore.com/edgebots
 - **Source:** https://github.com/appygudu/edgebots-gemini-live
 - **Hackathon:** Build with Google Gemini (Hack2Skill), PS 04: Open Innovation, Real-World Voice AI
 
