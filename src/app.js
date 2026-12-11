@@ -9,7 +9,7 @@ const gate = new SafetyGate();
 let seller = { ...SAMPLE_SELLER, ...JSON.parse(localStorage.getItem('edgebots.seller') || '{}') };
 let session = null, mic = null, player = null, connected = false, micOn = false;
 let state = 'idle', interruptedTimer = null;
-let userBubble = null, userBuf = '', botBubble = null, turnHadDraft = false, turnInterrupted = false, botSpokeSinceDraft = '';
+let userBubble = null, userBuf = '', botBubble = null, segText = '';
 
 function systemInstruction() {
   return `You are "EdgeBots", a warm, quick voice chief-of-staff for an Indian solo seller.
@@ -22,7 +22,7 @@ HARD SAFETY RULES FOR MONEY (never break these):
 3. Only when the user then clearly says yes (haan, ji haan, confirm, kar do, bhej do, theek hai) call confirm_and_issue_invoice or confirm_and_send_payment_request with the draft_id and their exact words.
 4. If the user interrupts or changes anything (quantity, price, name, GST), call the draft tool again with the corrected values and read back again. Never confirm a stale draft.
 5. If the user says no or cancel, call cancel_pending_draft.
-6. If a confirm tool returns REJECTED, do what its reason says. Never claim something was issued or sent unless the tool returned success.
+6. If a confirm tool returns REJECTED, NOTHING happened: tell the user it is not done yet and do what the reason says (usually: read back again and ask haan ya nahi). Never claim something was issued or sent unless the tool returned ISSUED or REQUEST_READY.\n8. For a payment on an invoice, use the real invoice number returned by confirm_and_issue_invoice (format EB/2026-27/0001), never a DRAFT id.
 7. Never invent customers, amounts or GST rates. If quantity or price is missing, ask.
 After issuing, tell the user the invoice number and that the PDF is on screen. After a payment request, say the QR and WhatsApp message are ready to share. You never move money yourself; the customer pays via UPI.`;
 }
@@ -60,8 +60,10 @@ function logEv(name, args, result, status) {
 gate.on(g => {
   const card = $('gateCard'); const steps = ['g1', 'g2', 'g3', 'g4'].map($);
   steps.forEach(s => (s.className = ''));
-  if (!g) { card.dataset.s = 'none'; $('gateLock').textContent = '🔓'; $('gateStatus').textContent = 'No financial action pending.'; $('gateReadback').textContent = ''; $('gateHeard').textContent = ''; if (connected) setState(baseState()); return; }
+  if (!g) { $('g2').querySelector('small').textContent = 'model finished speaking'; card.dataset.s = 'none'; $('gateLock').textContent = '🔓'; $('gateStatus').textContent = 'No financial action pending.'; $('gateReadback').textContent = ''; $('gateHeard').textContent = ''; if (connected) setState(baseState()); return; }
   card.dataset.s = g.status; steps[0].className = 'on';
+  const amt = inr(g.kind === 'invoice' ? g.data.total : g.data.amount);
+  steps[1].querySelector('small').textContent = g.readbackDone ? `${amt} heard in Gemini's voice` : `must speak ${amt}`;
   const kind = g.kind === 'invoice' ? 'GST invoice' : 'UPI payment request';
   if (g.status === 'AWAITING_READBACK') { $('gateLock').textContent = '🔒'; steps[1].className = 'wait'; $('gateStatus').textContent = `Locked · ${kind} ${g.id} is being read back to you.`; }
   if (g.status === 'AWAITING_SPOKEN_CONFIRMATION') { $('gateLock').textContent = '🔒'; steps[1].className = 'on'; steps[2].className = 'wait'; $('gateStatus').textContent = `Locked · Awaiting spoken confirmation for ${g.id}. Say “haan” to proceed or “nahi” to change.`; setState('confirming'); }
@@ -119,13 +121,13 @@ async function runTool(name, args) {
   try {
     if (name === 'draft_gst_invoice') {
       const inv = buildInvoiceDraft(args, seller); const readback = invoiceReadback(inv);
-      const d = gate.openDraft('invoice', inv, readback); turnHadDraft = true; botSpokeSinceDraft = '';
+      const d = gate.openDraft('invoice', inv, readback); segText = '';
       renderInvoice(inv, { draft: true, draftId: d.id });
       return ['pending', { status: 'PENDING_CONFIRMATION', draft_id: d.id, total: inv.total, supply_type: inv.supply_type, read_back_script: readback,
         instruction: 'Speak read_back_script to the user now, then stop and wait for a clear yes or no. Do not call confirm_and_issue_invoice in this turn.' }];
     }
     if (name === 'confirm_and_issue_invoice') {
-      const c = await waitForVerdict('invoice', args.draft_id); if (!c.ok) { sys('Safety gate blocked confirm_and_issue_invoice: ' + c.reason, true); return ['err', { status: 'REJECTED', reason: c.reason }]; }
+      const c = await waitForVerdict('invoice', args.draft_id); if (!c.ok) { sys('Safety gate blocked confirm_and_issue_invoice: ' + c.reason, true); return ['err', { status: 'REJECTED', reason: c.reason, nothing_was_issued: true, tell_user: 'Say clearly that the invoice is NOT issued yet, then follow the reason.' }]; }
       const inv = gate.snapshot().data; const invoiceNo = ledger.nextInvoiceNo();
       const url = URL.createObjectURL(invoicePdf(inv, invoiceNo));
       ledger.add({ id: invoiceNo, type: 'invoice', customer: inv.buyer.name, amount: inv.total, status: 'issued' });
@@ -134,13 +136,13 @@ async function runTool(name, args) {
     }
     if (name === 'draft_payment_request') {
       const p = buildPaymentDraft(args, seller); const readback = paymentReadback(p);
-      const d = gate.openDraft('payment', p, readback); turnHadDraft = true; botSpokeSinceDraft = '';
+      const d = gate.openDraft('payment', p, readback); segText = '';
       renderPaymentDraft(p, d.id);
       return ['pending', { status: 'PENDING_CONFIRMATION', draft_id: d.id, amount: p.amount, upi_id: p.vpa, read_back_script: readback,
         instruction: 'Speak read_back_script now, then stop and wait for a clear yes or no. Do not call confirm_and_send_payment_request in this turn.' }];
     }
     if (name === 'confirm_and_send_payment_request') {
-      const c = await waitForVerdict('payment', args.draft_id); if (!c.ok) { sys('Safety gate blocked confirm_and_send_payment_request: ' + c.reason, true); return ['err', { status: 'REJECTED', reason: c.reason }]; }
+      const c = await waitForVerdict('payment', args.draft_id); if (!c.ok) { sys('Safety gate blocked confirm_and_send_payment_request: ' + c.reason, true); return ['err', { status: 'REJECTED', reason: c.reason, nothing_was_sent: true, tell_user: 'Say clearly that the payment request is NOT sent yet, then follow the reason.' }]; }
       const p = gate.snapshot().data; const f = await finalisePayment(p);
       gate.close('EXECUTED'); gateExecuted('UPI payment request', f.ref); renderPaymentDone(p, f); renderLedger();
       return ['ok', { status: 'REQUEST_READY', reference: f.ref, amount: p.amount, upi_deep_link: f.link, whatsapp_message_ready: true, note: 'Seller taps WhatsApp or SMS to share. Logged in ledger as requested.' }];
@@ -155,19 +157,44 @@ async function runTool(name, args) {
   } catch (e) { return ['err', { status: 'ERROR', reason: String(e.message || e) }]; }
 }
 
+// ---------------- Read-back verification ----------------
+// The gate only opens step 2 when the model's own spoken words (output transcription) contained the exact total.
+function amountSpoken(text) {
+  const g = gate.snapshot(); if (!g) return false;
+  const total = g.kind === 'invoice' ? g.data.total : g.data.amount;
+  const digits = String(text).replace(/[०-९]/g, d => String('०१२३४५६७८९'.indexOf(d))).replace(/(\d)[,\s](?=\d)/g, '$1');
+  const want = [String(Math.round(total)), Number(total).toFixed(2)];
+  return want.some(w => new RegExp('(^|\\D)' + w.replace('.', '\\.') + '(\\D|$)').test(digits));
+}
+function maybeMarkReadback(endedCleanly) {
+  const g = gate.snapshot(); if (!g || g.readbackDone) return;
+  const asked = /haan ya nahi|confirm|\?|हाँ या नहीं/i.test(segText.slice(-80));
+  if (amountSpoken(segText) && (endedCleanly || asked)) gate.markReadbackSpoken();
+}
+
 // ---------------- Transcript buffering ----------------
-function finalizeUser() { if (userBuf.trim()) gate.hearUser(userBuf.trim(), 'voice'); userBuf = ''; userBubble = null; }
+// Echo guard: if the "user" transcript is just the tail of what EdgeBots itself said (speaker bleed), ignore it.
+let lastBotSaid = '';
+const norm = x => String(x).toLowerCase().replace(/[^a-z0-9\u0900-\u097f ]/g, ' ').replace(/\s+/g, ' ').trim();
+function isEcho(u) { const n = norm(u), b = norm(lastBotSaid); return n.length > 0 && /[a-z]/.test(n) && b.endsWith(n); }
+function finalizeUser() {
+  const u = userBuf.trim();
+  if (u && isEcho(u)) { userBubble?.remove(); log('Echo guard', 'Ignored "' + u + '" (EdgeBots hearing its own voice)'); }
+  else if (u) gate.hearUser(u, 'voice');
+  userBuf = ''; userBubble = null;
+}
 function onUserText(t) { if (!userBubble) userBubble = bubble('user', 'You · voice'); userBuf += t; userBubble.querySelector('span').textContent = userBuf; tscroll(); }
 function onBotText(t) {
   finalizeUser();
-  if (!botBubble) botBubble = bubble('bot', 'EdgeBots · Gemini Live');
-  botBubble.querySelector('span').textContent += t; botSpokeSinceDraft += t; tscroll();
+  if (!botBubble) { botBubble = bubble('bot', 'EdgeBots · Gemini Live'); lastBotSaid = ''; }
+  lastBotSaid += t;
+  botBubble.querySelector('span').textContent += t; segText += t; tscroll();
 }
 
 // ---------------- Live session ----------------
 async function getAuth(modelIndex) {
   const byok = sessionStorage.getItem('edgebots.byok');
-  if (byok) return { key: byok, model: 'gemini-3.1-flash-live-preview', byok: true };
+  if (byok) { const ms = ['gemini-4-live', 'gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-preview-12-2025']; return { key: byok, model: ms[modelIndex] || ms[0], byok: true }; }
   const r = await fetch('/api/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelIndex }) });
   const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Token request failed');
   return { key: j.token, model: j.model };
@@ -184,7 +211,7 @@ async function connect(withMic) {
       session = await openSession(ai, auth.model);
       $('modelChip').textContent = 'Live model: ' + auth.model;
       break;
-    } catch (e) { lastErr = e; session = null; if (sessionStorage.getItem('edgebots.byok') || /Too many|not configured/.test(e.message)) break; }
+    } catch (e) { lastErr = e; session = null; if (/Too many|not configured/.test(e.message)) break; }
   }
   if (!session) { player.close(); player = null; setState('idle'); $('startBtn').disabled = $('nomicBtn').disabled = false; toast('Could not start Gemini Live: ' + (lastErr?.message || 'unknown error')); return; }
   connected = true;
@@ -225,7 +252,8 @@ async function handle(m) {
   const sc = m.serverContent;
   if (sc) {
     if (sc.interrupted) {
-      player?.interrupt(); turnInterrupted = true;
+      maybeMarkReadback(false); segText = '';
+      player?.interrupt();
       if (botBubble) botBubble.classList.add('cut'); botBubble = null;
       flashInterrupted(); sys('✋ Barge-in detected · EdgeBots stopped speaking mid-sentence', true);
     }
@@ -236,8 +264,7 @@ async function handle(m) {
     }
     if (sc.turnComplete) {
       finalizeUser(); botBubble = null;
-      if (turnHadDraft && !turnInterrupted && botSpokeSinceDraft.trim().length > 10) gate.markReadbackSpoken();
-      turnHadDraft = turnHadDraft && turnInterrupted ? true : false; turnInterrupted = false;
+      maybeMarkReadback(true); segText = '';
       const wait = () => { if (player?.playing) return setTimeout(wait, 120); setState(baseState()); };
       wait();
     }
@@ -267,7 +294,7 @@ function teardown(msg) {
 function sendTyped(text) {
   if (!session || !connected || !text.trim()) return;
   finalizeUser();
-  if (player?.playing) { player.interrupt(); if (botBubble) botBubble.classList.add('cut'); turnInterrupted = true; flashInterrupted(); sys('✋ Barge-in (typed) · EdgeBots stopped speaking', true); }
+  if (player?.playing) { maybeMarkReadback(false); segText = ''; player.interrupt(); if (botBubble) botBubble.classList.add('cut'); flashInterrupted(); sys('✋ Barge-in (typed) · EdgeBots stopped speaking', true); }
   botBubble = null;
   const b = bubble('user', 'You · typed'); b.querySelector('span').textContent = text;
   gate.hearUser(text, 'typed');
